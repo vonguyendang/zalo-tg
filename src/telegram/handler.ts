@@ -351,12 +351,16 @@ async function handleLoginCommand(
     } catch {}
 
     onNewApi(newApi.api, newApi.uid, fetchedName);
-  } catch (err) {
-    await tgBot.telegram.sendMessage(
-      chatId,
-      `❌ Đăng nhập thất bại: ${String(err)}`,
-      msgOpts,
-    ).catch(() => undefined);
+  } catch (err: any) {
+    if (err?.name === 'ZaloApiLoginQRAborted' || String(err).includes('aborted') || String(err).includes('ZaloApiLoginQRAborted')) {
+      console.log('[Telegram] QR login session was aborted/canceled.');
+    } else {
+      await tgBot.telegram.sendMessage(
+        chatId,
+        `❌ Đăng nhập thất bại: ${String(err)}`,
+        msgOpts,
+      ).catch(() => undefined);
+    }
   } finally {
     qrLoginInProgress = false;
   }

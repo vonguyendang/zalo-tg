@@ -108,8 +108,30 @@ async function runQRLogin(
   hooks: QRLoginHooks = {},
 ): Promise<{api: ZaloAPI, uid: string}> {
   let tempCredentials: any = null;
+  let qrRetryCount = 0;
+  const MAX_QR_RETRIES = 5;
+  let isTerminated = false;
 
   const callback: LoginQRCallback = (event) => {
+    if (event.actions?.abort) {
+      _activeQRAbort = () => {
+        isTerminated = true;
+        _activeQRAbort = null;
+        try {
+          event.actions.abort();
+        } catch (e) {
+          console.error('[Zalo] Error aborting QR login:', e);
+        }
+      };
+    }
+
+    if (isTerminated) {
+      try {
+        event.actions?.abort();
+      } catch {}
+      return;
+    }
+
     switch (event.type) {
 
       case LoginQRCallbackEventType.QRCodeGenerated: {
@@ -118,6 +140,7 @@ async function runQRLogin(
         // Save QR image first, then notify hooks
         const savePromise = (event.actions.saveToFile(QR_IMAGE_PATH) as Promise<unknown>)
           .then(async () => {
+            if (isTerminated) return;
             // Print to terminal
             await new Promise<void>((res) => {
               qrcode.generate(code, { small: true }, (qrStr) => {
@@ -130,6 +153,7 @@ async function runQRLogin(
                 res();
               });
             });
+            if (isTerminated) return;
             // Notify external hook (e.g. send to Telegram)
             await hooks.onQRReady?.(QR_IMAGE_PATH, code);
           })
@@ -141,6 +165,18 @@ async function runQRLogin(
 
       case LoginQRCallbackEventType.QRCodeExpired: {
         console.log('\n[Zalo] QR hết hạn, đang tạo mã mới...');
+        qrRetryCount++;
+        if (qrRetryCount > MAX_QR_RETRIES) {
+          console.warn(`[Zalo] Đã thử tạo lại QR ${qrRetryCount} lần (vượt giới hạn ${MAX_QR_RETRIES}). Dừng đăng nhập.`);
+          isTerminated = true;
+          _activeQRAbort = null;
+          try {
+            event.actions.abort();
+          } catch {}
+          void hooks.onDeclined?.().catch((e: unknown) => console.error(e));
+          break;
+        }
+
         void hooks.onExpired?.().catch((e: unknown) => console.error(e));
         event.actions.retry();
         break;
@@ -155,12 +191,15 @@ async function runQRLogin(
 
       case LoginQRCallbackEventType.QRCodeDeclined: {
         console.error('\n[Zalo] Đăng nhập bị từ chối.');
+        isTerminated = true;
+        _activeQRAbort = null;
         void hooks.onDeclined?.().catch((e: unknown) => console.error(e));
         event.actions.abort();
         break;
       }
 
       case LoginQRCallbackEventType.GotLoginInfo: {
+        isTerminated = true;
         _activeQRAbort = null;
         tempCredentials = event.data;
         void hooks.onSuccess?.().catch((e: unknown) => console.error(e));
@@ -169,22 +208,24 @@ async function runQRLogin(
     }
   };
 
-  _activeQRAbort = () => {
+  try {
+    const api = await zalo.loginQR({ qrPath: QR_IMAGE_PATH }, callback);
+    isTerminated = true;
     _activeQRAbort = null;
-  };
-
-  const api = await zalo.loginQR({ qrPath: QR_IMAGE_PATH }, callback);
-  _activeQRAbort = null;
-  if (!api) throw new Error('[Zalo] QR login failed – no API returned.');
-  
-  const uid = api.getOwnId?.();
-  if (!uid) throw new Error('[Zalo] QR login failed – could not get own UID.');
-  const loggedInUid = String(uid);
-  
-  if (tempCredentials) saveCredentials(tempCredentials, loggedInUid);
-  
-  console.log('\n[Zalo] Đăng nhập thành công ✓');
-  return {api: api as ZaloAPI, uid: loggedInUid};
+    if (!api) throw new Error('[Zalo] QR login failed – no API returned.');
+    
+    const uid = api.getOwnId?.();
+    if (!uid) throw new Error('[Zalo] QR login failed – could not get own UID.');
+    const loggedInUid = String(uid);
+    
+    if (tempCredentials) saveCredentials(tempCredentials, loggedInUid);
+    
+    console.log('\n[Zalo] Đăng nhập thành công ✓');
+    return {api: api as ZaloAPI, uid: loggedInUid};
+  } finally {
+    isTerminated = true;
+    _activeQRAbort = null;
+  }
 }
 
 // ── Public API ────────────────────────────────────────────────────────────────
@@ -307,6 +348,7 @@ export async function initAllZaloApis(): Promise<{apis: Map<string, ZaloAPI>, ex
  * Accepts optional hooks so the caller can forward QR images / status updates.
  */
 export async function triggerQRLogin(hooks: QRLoginHooks = {}): Promise<{api: ZaloAPI, uid: string}> {
+  cancelActiveQRLogin();
   const zalo = new Zalo(ZALO_OPTIONS);
   const result = await runQRLogin(zalo, hooks);
   _apis.set(result.uid, result.api);
