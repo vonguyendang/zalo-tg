@@ -4,7 +4,7 @@ import path from 'path';
 import QRCode from 'qrcode';
 
 import type { ZaloAPI, ZaloMessage, ZaloMediaContent, ZaloGroupInfoResponse } from './types.js';
-import { appGetGroupInfo, appGetGroupMembersInfo, appGetFriendProfilesV2 } from './appApi.js';
+import { appGetGroupInfo, appGetGroupMembersInfo, appGetFriendProfilesV2, loadAppSession } from './appApi.js';
 import { ZALO_MSG_TYPES } from './types.js';
 import { store, accountAliasStore } from '../store.js';
 import { tgBot } from '../telegram/bot.js';
@@ -79,13 +79,16 @@ let _userInfoRateLimitUntil = 0;
 
 async function populateGroupMemberCache(api: ZaloAPI, groupId: string): Promise<void> {
   try {
-    let groupData = await appGetGroupInfo(groupId);
+    const hasAppSession = Boolean(loadAppSession());
+    let groupData = hasAppSession ? await appGetGroupInfo(groupId) : null;
     if (groupData) {
       console.log(`[API][APP] getGroupInfo group=${groupId} source=populateGroupMemberCache`);
     }
 
     if (!groupData) {
-      console.log(`[API][WEB] getGroupInfo group=${groupId} source=populateGroupMemberCache fallback=app_empty`);
+      if (hasAppSession) {
+        console.log(`[API][WEB] getGroupInfo group=${groupId} source=populateGroupMemberCache fallback=app_empty`);
+      }
       const info = await api.getGroupInfo(groupId) as {
         gridInfoMap?: Record<string, {
           memVerList?: string[];
@@ -127,44 +130,48 @@ async function populateGroupMemberCache(api: ZaloAPI, groupId: string): Promise<
 
     const missingUids = allUids.filter(uid => !knownNames.has(uid));
     if (missingUids.length > 0) {
-      const appNames = await appGetGroupMembersInfo(missingUids).catch(() => null);
-      if (appNames) {
-        console.log(
-          `[API][APP] getGroupMembersInfo group=${groupId} source=populateGroupMemberCache requested=${missingUids.length} resolved=${appNames.size}`,
-        );
-      } else {
-        console.log(`[API][APP] getGroupMembersInfo group=${groupId} source=populateGroupMemberCache unavailable`);
-      }
-      const stillMissing: string[] = [];
+      let stillMissingAfterApp: string[] = missingUids;
 
-      for (const uid of missingUids) {
-        const name = appNames?.get(uid);
-        if (name) { userCache.saveForGroup(uid, name, groupId); saved++; }
-        else stillMissing.push(uid);
-      }
+      if (hasAppSession) {
+        const appNames = await appGetGroupMembersInfo(missingUids).catch(() => null);
+        if (appNames) {
+          console.log(
+            `[API][APP] getGroupMembersInfo group=${groupId} source=populateGroupMemberCache requested=${missingUids.length} resolved=${appNames.size}`,
+          );
+        } else {
+          console.log(`[API][APP] getGroupMembersInfo group=${groupId} source=populateGroupMemberCache unavailable`);
+        }
+        const stillMissing: string[] = [];
 
-      const stillMissingAfterApp: string[] = [];
-      if (stillMissing.length > 0) {
-        const BATCH = 50;
-        for (let i = 0; i < stillMissing.length; i += BATCH) {
-          if (i > 0) await new Promise(r => setTimeout(r, 3000));
-          const batch = stillMissing.slice(i, i + BATCH);
-          const profiles = await appGetFriendProfilesV2(batch, {
-            phonebookVersion: 0,
-            language: 'vi',
-            showOnlineStatus: false,
-          }).catch(() => null);
-          if (profiles) {
-            console.log(
-              `[API][APP] getFriendProfilesV2 group=${groupId} source=populateGroupMemberCache batch=${batch.length} resolved=${profiles.size}`,
-            );
-          }
+        for (const uid of missingUids) {
+          const name = appNames?.get(uid);
+          if (name) { userCache.saveForGroup(uid, name, groupId); saved++; }
+          else stillMissing.push(uid);
+        }
 
-          for (const uid of batch) {
-            const p = profiles?.get(uid);
-            const name = p?.displayName?.trim() || p?.zaloName?.trim();
-            if (uid && name) { userCache.saveForGroup(uid, name, groupId); saved++; }
-            else stillMissingAfterApp.push(uid);
+        stillMissingAfterApp = [];
+        if (stillMissing.length > 0) {
+          const BATCH = 50;
+          for (let i = 0; i < stillMissing.length; i += BATCH) {
+            if (i > 0) await new Promise(r => setTimeout(r, 3000));
+            const batch = stillMissing.slice(i, i + BATCH);
+            const profiles = await appGetFriendProfilesV2(batch, {
+              phonebookVersion: 0,
+              language: 'vi',
+              showOnlineStatus: false,
+            }).catch(() => null);
+            if (profiles) {
+              console.log(
+                `[API][APP] getFriendProfilesV2 group=${groupId} source=populateGroupMemberCache batch=${batch.length} resolved=${profiles.size}`,
+              );
+            }
+
+            for (const uid of batch) {
+              const p = profiles?.get(uid);
+              const name = p?.displayName?.trim() || p?.zaloName?.trim();
+              if (uid && name) { userCache.saveForGroup(uid, name, groupId); saved++; }
+              else stillMissingAfterApp.push(uid);
+            }
           }
         }
       }
@@ -616,7 +623,9 @@ const _messageQueues = new Map<string, Promise<void>>();
 export async function setupZaloHandler(api: ZaloAPI, accountId: string, accountName: string): Promise<void> {
   // Pre-populate userCache for all existing group topics on startup.
   // Stagger calls by 2 s each to avoid triggering the rate limiter (code 221).
-  const startupGroups = store.all().filter(e => e.type === 1 /* Group */);
+  const startupGroups = store.all().filter(
+    e => e.type === 1 /* Group */ && (!e.accountId || e.accountId === 'default' || e.accountId === accountId),
+  );
   for (const entry of startupGroups) {
     _memberCacheLoaded.add(entry.zaloId);
   }
