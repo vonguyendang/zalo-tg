@@ -42,3 +42,8 @@ scratch/
 backups/
 *.jpg
 *.png
+
+# AI tooling & diagram build caches
+graphify-out/
+.archify/
+archify-out/
