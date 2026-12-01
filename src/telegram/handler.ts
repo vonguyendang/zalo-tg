@@ -6,7 +6,6 @@ import { readFile, stat } from 'fs/promises';
 import { execFile } from 'child_process';
 import axios from 'axios';
 import FormData from 'form-data';
-import { encodeHiddenData } from '../utils/steganography.js';
 
 const MAX_ZALO_TEXT_LENGTH = 2000;
 
@@ -40,7 +39,7 @@ import { promisify } from 'util';
 const execFileAsync = promisify(execFile);
 
 import type { ZaloAPI } from '../zalo/types.js';
-import { store, msgStore, userCache, friendsCache, groupsCache, sentMsgStore, pollStore, mediaGroupStore, reactionEchoStore, reactionSummaryStore, reactionEventDedupeStore, aliasCache, markRecalled, accountAliasStore, type ZaloQuoteData } from '../store.js';
+import { store, msgStore, userCache, friendsCache, groupsCache, sentMsgStore, pollStore, mediaGroupStore, reactionEchoStore, reactionSummaryStore, reactionEventDedupeStore, aliasCache, markRecalled, accountAliasStore, bridgedMediaMetaStore, type ZaloQuoteData } from '../store.js';
 import { tgBot, BOT_COMMANDS, COMMAND_DETAILS } from './bot.js';
 import { config } from '../config.js';
 import { downloadToTemp, cleanTemp, convertToMp3, extractVideoThumbnail, convertWebmToGif, convertAnimatedToMp4, convertTgsToGif } from '../utils/media.js';
@@ -2941,40 +2940,44 @@ export function setupTelegramHandler(initialApi: any, onLoginCb: any) {
 
           const accountId = entry.accountId || 'default';
           sentMsgStore.markSending(accountId, zaloId);
-          
-          const thumbUrl = ('normalUrl' in thumbData ? thumbData.normalUrl : (thumbData as any).thumbUrl);
-          
-          const sendResult = await api.sendVideo({
-            msg: zlType ? encodeHiddenData('zl_type:' + zlType) : undefined,
-            videoUrl: (videoData as any).fileUrl,
-            thumbnailUrl: thumbUrl,
-            fileId: (videoData as any).fileId,
-            checksum: (videoData as any).checksum,
-            fileSize: (videoData as any).totalSize,
-            width: vWidth,
-            height: vHeight,
-            duration: vDuration,
-          }, zaloId, threadType) as { message?: { msgId?: number } | null; attachment?: Array<{ msgId?: number }> };
-          
-          const zaloMsgId = sendResult?.message?.msgId ?? sendResult?.attachment?.[0]?.msgId;
-          if (zaloMsgId !== undefined) {
-            sentMsgStore.save(msg.message_id, { accountId, msgIds: [zaloMsgId], zaloId, threadType });
-            const ownUid = String(api.getOwnId?.() ?? '');
-            msgStore.save(accountId, msg.message_id, [String(zaloMsgId)], {
-              msgId: String(zaloMsgId),
-              cliMsgId: '',
-              uidFrom: ownUid,
-              ts: String(Math.floor(Date.now() / 1000)),
-              msgType: 'webchat',
-              content: '[Video]',
-              ttl: 0,
-              zaloId,
-              threadType,
-            });
-          }
-          
-          if (caption) {
-            await api.sendMessage(caption, zaloId, threadType);
+          try {
+            const thumbUrl = ('normalUrl' in thumbData ? thumbData.normalUrl : (thumbData as any).thumbUrl);
+            
+            const sendResult = await api.sendVideo({
+              msg: undefined,
+              videoUrl: (videoData as any).fileUrl,
+              thumbnailUrl: thumbUrl,
+              fileId: (videoData as any).fileId,
+              checksum: (videoData as any).checksum,
+              fileSize: (videoData as any).totalSize,
+              width: vWidth,
+              height: vHeight,
+              duration: vDuration,
+            }, zaloId, threadType) as { msgId?: number; message?: { msgId?: number } | null; attachment?: Array<{ msgId?: number }> };
+            
+            const zaloMsgId = sendResult?.msgId ?? sendResult?.message?.msgId ?? sendResult?.attachment?.[0]?.msgId;
+            if (zaloMsgId !== undefined) {
+              if (zlType) bridgedMediaMetaStore.set(zaloMsgId, { zlType });
+              sentMsgStore.save(msg.message_id, { accountId, msgIds: [zaloMsgId], zaloId, threadType });
+              const ownUid = String(api.getOwnId?.() ?? '');
+              msgStore.save(accountId, msg.message_id, [String(zaloMsgId)], {
+                msgId: String(zaloMsgId),
+                cliMsgId: '',
+                uidFrom: ownUid,
+                ts: String(Math.floor(Date.now() / 1000)),
+                msgType: 'webchat',
+                content: '[Video]',
+                ttl: 0,
+                zaloId,
+                threadType,
+              });
+            }
+            
+            if (caption) {
+              await api.sendMessage(caption, zaloId, threadType);
+            }
+          } finally {
+            sentMsgStore.unmarkSending(accountId, zaloId);
           }
         } finally {
           await cleanTemp(thumbPath);
@@ -3037,8 +3040,7 @@ export function setupTelegramHandler(initialApi: any, onLoginCb: any) {
           //   2) sends attachment without quote
           // When no caption, skip the quote — adding a placeholder text just to
           // carry the quote would create visible noise in the conversation.
-          const effectiveCaption = caption ?? '';
-          const finalCaption = zlType ? encodeHiddenData('zl_type:' + zlType) + effectiveCaption : effectiveCaption;
+          const finalCaption = caption ?? '';
 
           let attachmentSource: AttachmentSource[] = [localPath];
           if (!['jpg', 'jpeg', 'png', 'webp', 'gif', 'mp4'].includes(path.extname(filename).slice(1).toLowerCase())) {
@@ -3079,6 +3081,7 @@ export function setupTelegramHandler(initialApi: any, onLoginCb: any) {
 
           const zaloMsgId = sendResult?.message?.msgId ?? sendResult?.attachment?.[0]?.msgId;
           if (zaloMsgId !== undefined) {
+          if (zlType) bridgedMediaMetaStore.set(zaloMsgId, { zlType });
           sentMsgStore.save(msg.message_id, { accountId, msgIds: [zaloMsgId], zaloId, threadType });
           const ownUid = String(api.getOwnId?.() ?? '');
           msgStore.save(accountId, msg.message_id, [String(zaloMsgId)], {
@@ -3309,7 +3312,7 @@ export function setupTelegramHandler(initialApi: any, onLoginCb: any) {
           sentMsgStore.markSending(accountId, zaloId);
           try {
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            const result = await (api.sendVideo as (...a: any[]) => Promise<{ msgId?: number }>)(
+            const result = await (api.sendVideo as (...a: any[]) => Promise<{ msgId?: number; message?: { msgId?: number } | null }>)(
               {
                 videoUrl:     videoUpload.fileUrl,
                 fileId:       videoUpload.fileId,
@@ -3319,16 +3322,18 @@ export function setupTelegramHandler(initialApi: any, onLoginCb: any) {
                 height:       vid.height,
                 duration:     (vid.duration ?? 0) * 1000,
                 fileSize:     vid.file_size ?? 0,
-                msg:          (cap ?? '') + encodeHiddenData(`zl_vid_url:${videoUpload.fileUrl}`),
+                msg:          cap || undefined,
               },
               zaloId,
               threadType,
             );
-            if (result?.msgId !== undefined) {
-              sentMsgStore.save(msg.message_id, { accountId, msgIds: [result.msgId], zaloId, threadType });
+            const vidMsgId = result?.msgId ?? result?.message?.msgId;
+            if (vidMsgId !== undefined) {
+              if (videoUpload.fileUrl) bridgedMediaMetaStore.set(vidMsgId, { vidUrl: videoUpload.fileUrl });
+              sentMsgStore.save(msg.message_id, { accountId, msgIds: [vidMsgId], zaloId, threadType });
               const ownUid = String(api.getOwnId?.() ?? '');
-              msgStore.save(accountId, msg.message_id, [String(result.msgId)], {
-                msgId: String(result.msgId),
+              msgStore.save(accountId, msg.message_id, [String(vidMsgId)], {
+                msgId: String(vidMsgId),
                 cliMsgId: '',
                 uidFrom: ownUid,
                 ts: String(Math.floor(Date.now() / 1000)),

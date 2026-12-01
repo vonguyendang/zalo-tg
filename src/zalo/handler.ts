@@ -14,7 +14,7 @@ import { applyZaloMarkupHtml, formatGroupMsgHtml, formatGroupMsg, groupCaption, 
 import { extractHiddenData } from '../utils/steganography.js';
 import { maybeAutoReply } from './autoReply.js';
 import type { ZaloStyle } from '../utils/format.js';
-import { msgStore, userCache, pollStore, sentMsgStore, zaloAlbumStore, reactionEchoStore, reactionSummaryStore, reactionEventDedupeStore, aliasCache, friendsCache, recentlyRecalledMsgIds, type ZaloQuoteData } from '../store.js';
+import { msgStore, userCache, pollStore, sentMsgStore, zaloAlbumStore, reactionEchoStore, reactionSummaryStore, reactionEventDedupeStore, aliasCache, friendsCache, recentlyRecalledMsgIds, bridgedMediaMetaStore, type ZaloQuoteData } from '../store.js';
 import { tgTextQueue, tgMediaQueueUrgent } from '../utils/tgQueue.js';
 import { syncGroupHistory } from './historySync.js';
 
@@ -771,9 +771,13 @@ export async function setupZaloHandler(api: ZaloAPI, accountId: string, accountN
       const { text, media } = parseContent(msg.data.content);
       console.log(`[ZaloHandler DEBUG TRACE] msgId=${msg.data.msgId} - parseContent done`);
 
+      const localBridgedMeta = bridgedMediaMetaStore.get(msg.data.msgId)
+        ?? (msg.data.realMsgId ? bridgedMediaMetaStore.get(msg.data.realMsgId) : undefined);
+
       // Determine media URL eagerly (before topic lookup) so download starts immediately
       const _eagerMediaUrl = (() => {
         if (msgType === ZALO_MSG_TYPES.VIDEO) {
+          if (localBridgedMeta?.vidUrl) return localBridgedMeta.vidUrl;
           let u = media.videoUrl || media.hdUrl || media.href;
           try {
             const p = JSON.parse(media.params ?? '{}') as any;
@@ -1036,8 +1040,8 @@ export async function setupZaloHandler(api: ZaloAPI, accountId: string, accountN
 
         const { hiddenData, cleanText } = extractHiddenData(media.title ?? '');
         const photoCaption = cleanText.trim() || undefined;
-        let zlType = undefined;
-        if (hiddenData?.startsWith('zl_type:')) {
+        let zlType = localBridgedMeta?.zlType;
+        if (!zlType && hiddenData?.startsWith('zl_type:')) {
           zlType = hiddenData.slice(8);
         }
 
@@ -1248,11 +1252,14 @@ export async function setupZaloHandler(api: ZaloAPI, accountId: string, accountN
           } catch { }
         }
         
-        let zlType = undefined;
-        if (hiddenData?.startsWith('zl_vid_url:')) {
+        let zlType = localBridgedMeta?.zlType;
+        if (localBridgedMeta?.vidUrl) {
+          url = localBridgedMeta.vidUrl;
+          console.log(`[ZaloHandler] Found local bridged video URL, bypassing Zalo crop: ${url}`);
+        } else if (hiddenData?.startsWith('zl_vid_url:')) {
           url = hiddenData.slice(11);
           console.log(`[ZaloHandler] Found hidden video URL from bridged message, bypassing Zalo crop: ${url}`);
-        } else if (hiddenData?.startsWith('zl_type:')) {
+        } else if (!zlType && hiddenData?.startsWith('zl_type:')) {
           zlType = hiddenData.slice(8);
         }
         

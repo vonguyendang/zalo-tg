@@ -11,6 +11,7 @@ process.env.DATA_DIR = path.join(os.tmpdir(), `zalo-tg-store-test-${process.pid}
 const { config } = await import('../src/config.js');
 const {
   aliasCache,
+  bridgedMediaMetaStore,
   friendsCache,
   groupsCache,
   msgStore,
@@ -172,6 +173,15 @@ test('sentMsgStore reference-counts concurrent in-flight sends', () => {
   assert.equal(sentMsgStore.isSendingTo('default', 'peer-concurrent'), true);
   sentMsgStore.unmarkSending('default', 'peer-concurrent');
   assert.equal(sentMsgStore.isSendingTo('default', 'peer-concurrent'), false);
+});
+
+test('bridgedMediaMetaStore stores and retrieves metadata by zaloMsgId without modifying captions', () => {
+  bridgedMediaMetaStore.set(123456, { zlType: 'tg_anim_sticker' });
+  bridgedMediaMetaStore.set('789012', { vidUrl: 'https://cdn.example.com/video.mp4' });
+  assert.deepEqual(bridgedMediaMetaStore.get('123456'), { zlType: 'tg_anim_sticker' });
+  assert.deepEqual(bridgedMediaMetaStore.get(789012), { vidUrl: 'https://cdn.example.com/video.mp4' });
+  assert.equal(bridgedMediaMetaStore.get(undefined), undefined);
+  assert.equal(bridgedMediaMetaStore.get('0'), undefined);
 });
 
 test('reactionEchoStore consumes exactly the number of marked echoes', () => {

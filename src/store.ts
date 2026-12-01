@@ -970,6 +970,40 @@ export const sentMsgStore = {
   },
 };
 
+// ── Bridged media metadata store (replaces zero-width text steganography) ─────
+
+export interface BridgedMediaMeta {
+  zlType?: string;
+  vidUrl?: string;
+}
+
+const BRIDGED_META_MAX = 5000;
+const _bridgedMediaMeta = new Map<string, BridgedMediaMeta>();
+
+/**
+ * Stores metadata for media bridged from Telegram→Zalo keyed by Zalo msgId so
+ * other accounts/handlers on the same bridge can recover sticker/GIF type or
+ * original video URL without embedding zero-width characters in Zalo captions.
+ */
+export const bridgedMediaMetaStore = {
+  set(zaloMsgId: string | number, meta: BridgedMediaMeta): void {
+    const key = String(zaloMsgId);
+    if (!key || key === '0') return;
+    if (_bridgedMediaMeta.has(key)) _bridgedMediaMeta.delete(key);
+    _bridgedMediaMeta.set(key, meta);
+    if (_bridgedMediaMeta.size > BRIDGED_META_MAX) {
+      const oldestKey = _bridgedMediaMeta.keys().next().value;
+      if (oldestKey !== undefined) _bridgedMediaMeta.delete(oldestKey);
+    }
+  },
+
+  get(zaloMsgId: string | number | undefined): BridgedMediaMeta | undefined {
+    if (zaloMsgId === undefined || zaloMsgId === null) return undefined;
+    const key = String(zaloMsgId);
+    return key ? _bridgedMediaMeta.get(key) : undefined;
+  },
+};
+
 // ── Reaction summary store (Zalo→TG reaction aggregation) ────────────────────
 
 export interface ReactionSummaryEntry {
